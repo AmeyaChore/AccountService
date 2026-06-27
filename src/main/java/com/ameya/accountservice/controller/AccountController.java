@@ -8,6 +8,9 @@ import com.ameya.accountservice.exception.MissingIdempotencyKeyException;
 import com.ameya.accountservice.model.AccountEntity;
 import com.ameya.accountservice.model.TransactionResult;
 import com.ameya.accountservice.service.AccountService;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -27,6 +30,7 @@ import java.util.List;
  */
 @RestController
 @RequestMapping("/accounts")
+@Tag(name = "Accounts", description = "Manages account state - balances, transaction history, account-level queries. Internal only, called by the Event Gateway.")
 public class AccountController {
 
     private static final Logger log = LoggerFactory.getLogger(AccountController.class);
@@ -38,9 +42,20 @@ public class AccountController {
     }
 
     @PostMapping("/{accountId}/transactions")
+    @Operation(
+            summary = "Apply a transaction to an account",
+            description = """
+                    Creates the account implicitly if this is its first transaction. \
+                    Idempotent on the Idempotency-Key header: a repeat submission with the \
+                    SAME key returns the original transaction (200), never re-applying the \
+                    money movement."""
+    )
+    @ApiResponse(responseCode = "201", description = "New transaction applied; account created implicitly if this was its first transaction")
+    @ApiResponse(responseCode = "200", description = "Idempotent replay - same Idempotency-Key as a prior submission")
+    @ApiResponse(responseCode = "400", description = "Missing/blank Idempotency-Key header, or validation failure on the request body")
     public ResponseEntity<TransactionResponse> applyTransaction(
             @PathVariable("accountId") String accountId,
-            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKeyHeader,
+            @RequestHeader(value = "Idempotency-Key", required = true) String idempotencyKeyHeader,
             @Valid @RequestBody TransactionRequest request) {
 
         // Idempotency-Key is the contract with the Gateway (see
@@ -63,6 +78,10 @@ public class AccountController {
     }
 
     @GetMapping("/{accountId}/balance")
+    @Operation(summary = "Get an account's current balance",
+            description = "Computed fresh on every call (sum of CREDITs minus sum of DEBITs) - never read from a stored running total.")
+    @ApiResponse(responseCode = "200", description = "Balance returned")
+    @ApiResponse(responseCode = "404", description = "No account exists with this ID")
     public ResponseEntity<BalanceResponse> getBalance(@PathVariable("accountId") String accountId) {
 
         accountService.accountExists(accountId);
@@ -71,6 +90,10 @@ public class AccountController {
     }
 
     @GetMapping("/{accountId}")
+    @Operation(summary = "Get account details and recent transactions",
+            description = "Returns account metadata, current balance, and the 10 most recent transactions, newest first.")
+    @ApiResponse(responseCode = "200", description = "Account details returned")
+    @ApiResponse(responseCode = "404", description = "No account exists with this ID")
     public ResponseEntity<AccountDetailsResponse> getAccount(@PathVariable("accountId") String accountId) {
         AccountEntity account = accountService.getAccount(accountId)
                 .orElseThrow(() -> new AccountNotFoundException(accountId));
@@ -87,6 +110,8 @@ public class AccountController {
     }
 
     @GetMapping("/health")
+    @Operation(summary = "Health check", description = "Note: prefer /actuator/health, which includes DB connectivity status. This endpoint is a minimal liveness check only.")
+    @ApiResponse(responseCode = "200", description = "Service is up")
     public ResponseEntity<String> health() {
         return ResponseEntity.ok("Application is UP");
     }
